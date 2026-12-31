@@ -1,0 +1,49 @@
+{
+  "author": "Clay",
+  "dependencies": {
+    "@rebble/clay": "^1.1.0"
+  },
+  "keywords": [
+    "pebble-app",
+    "watchface",
+    "bicycle"
+  ],
+  "name": "gran-turismo-crankset",
+  "pebble": {
+    "displayName": "Gran Turismo Crankset",
+    "enableMultiJS": true,
+    "messageKeys": [
+      "TEMPERATURE",
+      "CONDITIONS",
+      "SUNRISE",
+      "SUNSET",
+      "REQUEST_WEATHER",
+      "ThemeMode"
+    ],
+    "resources": {
+      "media": []
+    },
+    "sdkVersion": "3",
+    "manifestVersion": 2,
+    "targetPlatforms": [
+      "basalt",
+      "emery"
+    ],
+    "uuid": "bf5485e5-dcb6-4413-a07b-c3111a5a5ada",
+    "watchapp": {
+      "watchface": true
+    },
+    "capabilities": [
+      "configurable"
+    ],
+    "usesPermissions": [
+      {
+        "name": "Location",
+        "reason": "To show weather and sunrise/sunset from the Pebble app's weather plugin",
+        "required": false
+      }
+    ]
+  },
+  "private": true,
+  "version": "1.0.0"
+}
