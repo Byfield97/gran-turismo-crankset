@@ -165,17 +165,48 @@ static void draw_text_centered(GContext *ctx, const char *text, GFont font,
                      GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
 }
 
-static void dashed_line(GContext *ctx, GPoint a, GPoint b, GColor color,
-                        int width) {
-  graphics_context_set_stroke_color(ctx, color);
-  graphics_context_set_stroke_width(ctx, width);
-  const int segments = 7;
-  for (int i = 0; i < segments; i += 2) {
-    GPoint p1 = GPoint(a.x + (b.x - a.x) * i / segments,
-                       a.y + (b.y - a.y) * i / segments);
-    GPoint p2 = GPoint(a.x + (b.x - a.x) * (i + 1) / segments,
-                       a.y + (b.y - a.y) * (i + 1) / segments);
-    graphics_draw_line(ctx, p1, p2);
+static void draw_wrapped_chain(GContext *ctx, GPoint center, GPoint porthole,
+                               Palette p) {
+  // Common outer tangent for R1=47, R2=18, D=70: acos((47-18)/70) ~= 66 deg.
+  const int ang_r = 114;  // 180 - 66
+  const int ang_l = 246;  // 180 + 66
+  const int r1 = SR(47);
+  const int r2 = SR(18);
+  GPoint t1_l = polar(center, r1, ang_l);
+  GPoint t2_l = polar(porthole, r2, ang_l);
+  GPoint t1_r = polar(center, r1, ang_r);
+  GPoint t2_r = polar(porthole, r2, ang_r);
+
+  // Pass 1: continuous roller-chain body (tangents + lower cog wrap).
+  graphics_context_set_stroke_color(ctx, p.teeth);
+  graphics_context_set_stroke_width(ctx, SW(4));
+  graphics_draw_line(ctx, t1_l, t2_l);
+  graphics_draw_line(ctx, t1_r, t2_r);
+  GPoint prev = polar(porthole, r2, ang_r);
+  for (int deg = ang_r + 6; deg <= ang_l; deg += 6) {
+    GPoint next = polar(porthole, r2, deg);
+    graphics_draw_line(ctx, prev, next);
+    prev = next;
+  }
+
+  // Pass 2: evenly spaced roller pins punched through chain links.
+  int pin_r = SW(1);
+  graphics_context_set_fill_color(ctx, p.bg);
+  for (int i = 0; i < 10; i++) {
+    graphics_fill_circle(
+        ctx,
+        GPoint(t1_l.x + (t2_l.x - t1_l.x) * i / 10,
+               t1_l.y + (t2_l.y - t1_l.y) * i / 10),
+        pin_r);
+    graphics_fill_circle(
+        ctx,
+        GPoint(t1_r.x + (t2_r.x - t1_r.x) * i / 10,
+               t1_r.y + (t2_r.y - t1_r.y) * i / 10),
+        pin_r);
+  }
+  for (int i = 0; i < 8; i++) {
+    int deg = ang_r + ((ang_l - ang_r) * i) / 7;
+    graphics_fill_circle(ctx, polar(porthole, r2, deg), pin_r);
   }
 }
 
@@ -349,20 +380,12 @@ static void canvas_update(Layer *layer, GContext *ctx) {
   bool dark = is_dark();
   Palette p = palette(dark);
 
-  GPoint center = GPoint(s_w / 2, SY(65));
-  GPoint porthole = GPoint(s_w / 2, SY(134));
+  GPoint center = GPoint(s_w / 2, SY(64));
+  GPoint porthole = GPoint(s_w / 2, center.y + SR(70));
 
   // background
   graphics_context_set_fill_color(ctx, p.bg);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
-
-  // chain: dashed lines from lower chainring down to the jockey wheel
-  dashed_line(ctx, GPoint(center.x - SR(34), center.y + SR(36)),
-              GPoint(porthole.x - SR(16), porthole.y - SR(10)),
-              p.teeth, SW(3));
-  dashed_line(ctx, GPoint(center.x + SR(34), center.y + SR(36)),
-              GPoint(porthole.x + SR(16), porthole.y - SR(10)),
-              p.teeth, SW(3));
 
   // outer chainring band
   graphics_context_set_fill_color(ctx, p.ring);
@@ -401,88 +424,7 @@ static void canvas_update(Layer *layer, GContext *ctx) {
                        polar(center, SR(49), i * 6));
   }
 
-  int minute_angle = s_time.tm_min * 6;
-
-  // opposite crank stub (subtle recessed counter-arm)
-  graphics_context_set_stroke_color(ctx, p.stub);
-  graphics_context_set_stroke_width(ctx, SW(6));
-  graphics_draw_line(ctx, center,
-                     polar(center, SR(31), minute_angle + 180));
-
-  // crank arm: tapered polygon
-  GPoint tip = polar(center, SR(46), minute_angle);
-  int32_t a = DEG_TO_TRIGANGLE(minute_angle);
-  int px = (cos_lookup(a) * SR(7)) / TRIG_MAX_RATIO;   // perpendicular
-  int py = (sin_lookup(a) * SR(7)) / TRIG_MAX_RATIO;
-  int tx = (cos_lookup(a) * SR(4)) / TRIG_MAX_RATIO;
-  int ty = (sin_lookup(a) * SR(4)) / TRIG_MAX_RATIO;
-  GPoint crank_points[4] = {
-    GPoint(center.x - px, center.y - py),
-    GPoint(tip.x - tx, tip.y - ty),
-    GPoint(tip.x + tx, tip.y + ty),
-    GPoint(center.x + px, center.y + py),
-  };
-  GPathInfo crank_info = {.num_points = 4, .points = crank_points};
-  GPath *crank = gpath_create(&crank_info);
-  graphics_context_set_fill_color(ctx, p.crank);
-  gpath_draw_filled(ctx, crank);
-  gpath_destroy(crank);
-
-  // pedal at crank tip, always level, with crisp cage bars
-  GPoint pedal_c = polar(center, SR(47), minute_angle);
-  GRect pedal = GRect(pedal_c.x - SR(13), pedal_c.y - SR(5), SR(26), SR(10));
-  graphics_context_set_fill_color(ctx, p.pedal);
-  graphics_fill_rect(ctx, pedal, SR(3), GCornersAll);
-  graphics_context_set_stroke_color(ctx, p.pedal_line);
-  graphics_context_set_stroke_width(ctx, SW(1));
-  graphics_draw_round_rect(ctx, pedal, SR(3));
-  graphics_context_set_stroke_color(ctx, GColorBlack);
-  for (int i = -1; i <= 1; i++) {
-    int x = pedal_c.x + i * SR(7);
-    graphics_draw_line(ctx, GPoint(x, pedal.origin.y + SW(1)),
-                       GPoint(x, pedal.origin.y + pedal.size.h - SW(1) - 1));
-  }
-
-  // hour hub with five chainring bolts aligned to spider arms
-  graphics_context_set_fill_color(ctx, p.hub);
-  graphics_fill_circle(ctx, center, SR(24));
-  graphics_context_set_stroke_color(ctx, p.hub_text);
-  graphics_context_set_stroke_width(ctx, SW(2));
-  graphics_draw_circle(ctx, center, SR(24));
-  graphics_context_set_fill_color(ctx, p.ring);
-  for (int i = 0; i < 5; i++) {
-    graphics_fill_circle(ctx, polar(center, SR(19), i * 72 + 36), SR(2));
-  }
-  // Always 12-hour format (Clay's choice, 2026-12-30).
-  int hour = s_time.tm_hour % 12;
-  if (hour == 0) hour = 12;
-  char hour_str[4];
-  snprintf(hour_str, sizeof(hour_str), "%d", hour);
-  GFont hour_font = fonts_get_system_font(
-      emery ? FONT_KEY_BITHAM_42_BOLD : FONT_KEY_BITHAM_30_BLACK);
-  draw_text_centered(ctx, hour_str, hour_font, p.hub_text,
-                     center.x, center.y - SY(2), SR(44), emery ? 48 : 36);
-
-  // curved UNIVEGA script along the top of the chainring (optical spacing)
-  const char *script = "UNIVEGA";
-  static const int script_angles[7] = {-39, -25, -12, 0, 13, 27, 40};
-  GFont script_font = fonts_get_system_font(
-      emery ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_14_BOLD);
-  for (int i = 0; i < 7; i++) {
-    GPoint pos = polar(center, SR(55), script_angles[i]);
-    char letter[2] = {script[i], '\0'};
-    draw_text_centered(ctx, letter, script_font, p.script,
-                       pos.x, pos.y - SY(1), SR(16), emery ? 22 : 18);
-  }
-
-  // derailleur cage arms + pronounced jockey-wheel minute porthole
-  graphics_context_set_stroke_color(ctx, p.ring);
-  graphics_context_set_stroke_width(ctx, SW(4));
-  graphics_draw_line(ctx, GPoint(porthole.x - SR(22), porthole.y - SR(15)),
-                     GPoint(porthole.x - SR(19), porthole.y + SR(15)));
-  graphics_draw_line(ctx, GPoint(porthole.x + SR(22), porthole.y - SR(15)),
-                     GPoint(porthole.x + SR(19), porthole.y + SR(15)));
-  // 15 bold cog teeth (exact 24 deg spacing)
+  // minute cog base (15 teeth exposed above, meshed under wrapped chain below)
   graphics_context_set_stroke_color(ctx, p.teeth);
   graphics_context_set_stroke_width(ctx, SW(2));
   for (int i = 0; i < 15; i++) {
@@ -491,10 +433,14 @@ static void canvas_update(Layer *layer, GContext *ctx) {
   }
   // machined cog body ring mirroring main chainring band
   graphics_context_set_fill_color(ctx, p.ring);
-  graphics_fill_circle(ctx, porthole, SR(18));
+  graphics_fill_circle(ctx, porthole, SR(17));
   graphics_context_set_stroke_color(ctx, p.teeth);
   graphics_context_set_stroke_width(ctx, SW(1));
-  graphics_draw_circle(ctx, porthole, SR(18));
+  graphics_draw_circle(ctx, porthole, SR(17));
+
+  // continuous roller chain wrapped tangentially from chainring around cog bottom
+  draw_wrapped_chain(ctx, center, porthole, p);
+
   // bold framed cream minute porthole (orange rim during wrist-flick peek)
   bool peeking = (s_porthole_mode != PORTHOLE_MINUTES);
   graphics_context_set_fill_color(ctx, p.hub);
@@ -564,6 +510,81 @@ static void canvas_update(Layer *layer, GContext *ctx) {
     draw_text_centered(ctx, min_str, min_font, p.hub_text,
                        porthole.x, porthole.y - SY(2), SR(30),
                        emery ? 34 : 28);
+  }
+
+  // driveside crank arm & pedal (outboard, in front of chain and chainring)
+  int minute_angle = s_time.tm_min * 6;
+
+  // opposite crank stub (subtle recessed counter-arm)
+  graphics_context_set_stroke_color(ctx, p.stub);
+  graphics_context_set_stroke_width(ctx, SW(6));
+  graphics_draw_line(ctx, center,
+                     polar(center, SR(31), minute_angle + 180));
+
+  // crank arm: tapered polygon
+  GPoint tip = polar(center, SR(46), minute_angle);
+  int32_t a = DEG_TO_TRIGANGLE(minute_angle);
+  int px = (cos_lookup(a) * SR(7)) / TRIG_MAX_RATIO;   // perpendicular
+  int py = (sin_lookup(a) * SR(7)) / TRIG_MAX_RATIO;
+  int tx = (cos_lookup(a) * SR(4)) / TRIG_MAX_RATIO;
+  int ty = (sin_lookup(a) * SR(4)) / TRIG_MAX_RATIO;
+  GPoint crank_points[4] = {
+    GPoint(center.x - px, center.y - py),
+    GPoint(tip.x - tx, tip.y - ty),
+    GPoint(tip.x + tx, tip.y + ty),
+    GPoint(center.x + px, center.y + py),
+  };
+  GPathInfo crank_info = {.num_points = 4, .points = crank_points};
+  GPath *crank = gpath_create(&crank_info);
+  graphics_context_set_fill_color(ctx, p.crank);
+  gpath_draw_filled(ctx, crank);
+  gpath_destroy(crank);
+
+  // pedal at crank tip, always level, with crisp cage bars
+  GPoint pedal_c = polar(center, SR(46), minute_angle);
+  GRect pedal = GRect(pedal_c.x - SR(13), pedal_c.y - SR(5), SR(26), SR(10));
+  graphics_context_set_fill_color(ctx, p.pedal);
+  graphics_fill_rect(ctx, pedal, SR(3), GCornersAll);
+  graphics_context_set_stroke_color(ctx, p.pedal_line);
+  graphics_context_set_stroke_width(ctx, SW(1));
+  graphics_draw_round_rect(ctx, pedal, SR(3));
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  for (int i = -1; i <= 1; i++) {
+    int x = pedal_c.x + i * SR(7);
+    graphics_draw_line(ctx, GPoint(x, pedal.origin.y + SW(1)),
+                       GPoint(x, pedal.origin.y + pedal.size.h - SW(1) - 1));
+  }
+
+  // hour hub with five chainring bolts aligned to spider arms
+  graphics_context_set_fill_color(ctx, p.hub);
+  graphics_fill_circle(ctx, center, SR(24));
+  graphics_context_set_stroke_color(ctx, p.hub_text);
+  graphics_context_set_stroke_width(ctx, SW(2));
+  graphics_draw_circle(ctx, center, SR(24));
+  graphics_context_set_fill_color(ctx, p.ring);
+  for (int i = 0; i < 5; i++) {
+    graphics_fill_circle(ctx, polar(center, SR(19), i * 72 + 36), SR(2));
+  }
+  // Always 12-hour format (Clay's choice, 2026-12-30).
+  int hour = s_time.tm_hour % 12;
+  if (hour == 0) hour = 12;
+  char hour_str[4];
+  snprintf(hour_str, sizeof(hour_str), "%d", hour);
+  GFont hour_font = fonts_get_system_font(
+      emery ? FONT_KEY_BITHAM_42_BOLD : FONT_KEY_BITHAM_30_BLACK);
+  draw_text_centered(ctx, hour_str, hour_font, p.hub_text,
+                     center.x, center.y - SY(2), SR(44), emery ? 48 : 36);
+
+  // curved UNIVEGA script along the top of the chainring (optical spacing)
+  const char *script = "UNIVEGA";
+  static const int script_angles[7] = {-39, -25, -12, 0, 13, 27, 40};
+  GFont script_font = fonts_get_system_font(
+      emery ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_14_BOLD);
+  for (int i = 0; i < 7; i++) {
+    GPoint pos = polar(center, SR(54), script_angles[i]);
+    char letter[2] = {script[i], '\0'};
+    draw_text_centered(ctx, letter, script_font, p.script,
+                       pos.x, pos.y - SY(1), SR(16), emery ? 22 : 18);
   }
 
   // date bottom-left: month over day (toggleable)
