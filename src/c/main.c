@@ -14,6 +14,9 @@ static const char *MONTHS[] = {"JAN","FEB","MAR","APR","MAY","JUN",
 
 // Persisted state: settings + last known weather/sun (stale beats blank).
 #define PERSIST_KEY 1
+#define PERSIST_SETTINGS_KEY 2
+#define FLICK_REVERT_MS 3500
+
 typedef struct {
   int32_t theme_mode;    // 0 auto, 1 light, 2 dark
   int32_t temperature;
@@ -24,6 +27,32 @@ typedef struct {
   bool sun_valid;
 } State;
 static State s_state;
+
+enum {
+  FLICK_OFF = 0,
+  FLICK_BOTH = 1,
+  FLICK_BATTERY_ONLY = 2,
+  FLICK_STEPS_ONLY = 3
+};
+
+enum {
+  PORTHOLE_MINUTES = 0,
+  PORTHOLE_BATTERY = 1,
+  PORTHOLE_STEPS = 2
+};
+
+typedef struct {
+  bool show_date;
+  bool show_weather;
+  int32_t flick_mode;    // FLICK_*
+} ComplicationSettings;
+static ComplicationSettings s_cfg;
+
+static int s_porthole_mode = PORTHOLE_MINUTES;
+static AppTimer *s_flick_timer = NULL;
+static bool s_accel_sub = false;
+static int s_battery_pct = 100;
+static bool s_is_charging = false;
 
 enum {
   COND_UNKNOWN = 0, COND_SUN, COND_PARTLY, COND_CLOUDY,
@@ -46,10 +75,35 @@ static void load_state(void) {
     s_state.sunrise_min = 6 * 60;
     s_state.sunset_min = 19 * 60;
   }
+  s_cfg = (ComplicationSettings){
+    .show_date = true, .show_weather = true, .flick_mode = FLICK_BOTH};
+  if (persist_exists(PERSIST_SETTINGS_KEY)) {
+    persist_read_data(PERSIST_SETTINGS_KEY, &s_cfg, sizeof(s_cfg));
+  }
+  if (s_cfg.flick_mode < FLICK_OFF || s_cfg.flick_mode > FLICK_STEPS_ONLY) {
+    s_cfg.flick_mode = FLICK_BOTH;
+  }
 }
 
 static void save_state(void) {
   persist_write_data(PERSIST_KEY, &s_state, sizeof(s_state));
+}
+
+static void save_cfg(void) {
+  persist_write_data(PERSIST_SETTINGS_KEY, &s_cfg, sizeof(s_cfg));
+}
+
+static int get_today_steps(void) {
+  HealthMetric metric = HealthMetricStepCount;
+  time_t start = time_start_of_today();
+  time_t end = time(NULL);
+  HealthServiceAccessibilityMask mask =
+      health_service_metric_accessible(metric, start, end);
+  if (mask & HealthServiceAccessibilityMaskAvailable) {
+    int steps = (int)health_service_sum_today(metric);
+    return steps < 0 ? 0 : steps;
+  }
+  return 0;
 }
 
 static bool is_dark(void) {
@@ -441,36 +495,91 @@ static void canvas_update(Layer *layer, GContext *ctx) {
   graphics_context_set_stroke_color(ctx, p.teeth);
   graphics_context_set_stroke_width(ctx, SW(1));
   graphics_draw_circle(ctx, porthole, SR(18));
-  // bold framed cream minute porthole
+  // bold framed cream minute porthole (orange rim during wrist-flick peek)
+  bool peeking = (s_porthole_mode != PORTHOLE_MINUTES);
   graphics_context_set_fill_color(ctx, p.hub);
   graphics_fill_circle(ctx, porthole, SR(15));
-  graphics_context_set_stroke_color(ctx, p.hub_text);
+  graphics_context_set_stroke_color(ctx, peeking ? p.pedal : p.hub_text);
   graphics_context_set_stroke_width(ctx, SW(2));
   graphics_draw_circle(ctx, porthole, SR(15));
-  char min_str[4];
-  snprintf(min_str, sizeof(min_str), "%02d", s_time.tm_min);
-  GFont min_font = fonts_get_system_font(
-      emery ? FONT_KEY_GOTHIC_28_BOLD : FONT_KEY_GOTHIC_24_BOLD);
-  draw_text_centered(ctx, min_str, min_font, p.hub_text,
-                     porthole.x, porthole.y - SY(2), SR(30),
-                     emery ? 34 : 28);
 
-  // date bottom-left: month over day
   GFont small_font = fonts_get_system_font(
       emery ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_14_BOLD);
   GFont day_font = fonts_get_system_font(
       emery ? FONT_KEY_GOTHIC_24_BOLD : FONT_KEY_GOTHIC_18_BOLD);
-  draw_text_centered(ctx, MONTHS[s_time.tm_mon], small_font,
-                     dark ? p.ring : p.text, SX(24), SY(125), SX(46),
-                     emery ? 22 : 18);
-  char day_str[4];
-  snprintf(day_str, sizeof(day_str), "%d", s_time.tm_mday);
-  draw_text_centered(ctx, day_str, day_font, p.text,
-                     SX(24), SY(141), SX(46), emery ? 30 : 24);
+
+  if (s_porthole_mode == PORTHOLE_BATTERY) {
+    bool low_bat = (s_battery_pct <= 20);
+    GColor frame_col = low_bat ? GColorRed : p.hub_text;
+    GColor fill_col = low_bat ? GColorRed :
+                      (s_is_charging ? GColorChromeYellow : p.ring);
+    int bw = SR(10);
+    int bh = SR(5);
+    int bx = porthole.x - bw / 2 - 1;
+    int by = porthole.y - SR(6) - bh / 2;
+    graphics_context_set_stroke_color(ctx, frame_col);
+    graphics_context_set_stroke_width(ctx, SW(1));
+    graphics_draw_rect(ctx, GRect(bx, by, bw, bh));
+    graphics_context_set_fill_color(ctx, frame_col);
+    graphics_fill_rect(ctx, GRect(bx + bw, by + (bh - SR(3)) / 2,
+                                  SW(1), SR(3)), 0, GCornerNone);
+    int max_fill = bw - SW(1) * 2;
+    int fill_w = (s_battery_pct * max_fill + 50) / 100;
+    if (fill_w < 1 && s_battery_pct > 0) fill_w = 1;
+    if (fill_w > max_fill) fill_w = max_fill;
+    if (fill_w > 0 && bh - SW(1) * 2 > 0) {
+      graphics_context_set_fill_color(ctx, fill_col);
+      graphics_fill_rect(ctx, GRect(bx + SW(1), by + SW(1),
+                                    fill_w, bh - SW(1) * 2), 0, GCornerNone);
+    }
+    char bat_str[8];
+    snprintf(bat_str, sizeof(bat_str), "%d%%", s_battery_pct);
+    draw_text_centered(ctx, bat_str, small_font, frame_col,
+                       porthole.x, porthole.y + SR(3), SR(30),
+                       emery ? 22 : 18);
+  } else if (s_porthole_mode == PORTHOLE_STEPS) {
+    graphics_context_set_fill_color(ctx, p.ring);
+    graphics_fill_rect(ctx, GRect(porthole.x - SR(3), porthole.y - SR(7),
+                                  SR(3), SR(4)), 1, GCornersAll);
+    graphics_fill_rect(ctx, GRect(porthole.x + SR(1), porthole.y - SR(5),
+                                  SR(3), SR(4)), 1, GCornersAll);
+    int steps = get_today_steps();
+    char step_str[12];
+    if (steps >= 10000) {
+      snprintf(step_str, sizeof(step_str), "%dk", steps / 1000);
+    } else if (steps >= 1000) {
+      snprintf(step_str, sizeof(step_str), "%d.%dk",
+               steps / 1000, (steps % 1000) / 100);
+    } else {
+      snprintf(step_str, sizeof(step_str), "%d", steps);
+    }
+    draw_text_centered(ctx, step_str, small_font, p.hub_text,
+                       porthole.x, porthole.y + SR(3), SR(30),
+                       emery ? 22 : 18);
+  } else {
+    char min_str[4];
+    snprintf(min_str, sizeof(min_str), "%02d", s_time.tm_min);
+    GFont min_font = fonts_get_system_font(
+        emery ? FONT_KEY_GOTHIC_28_BOLD : FONT_KEY_GOTHIC_24_BOLD);
+    draw_text_centered(ctx, min_str, min_font, p.hub_text,
+                       porthole.x, porthole.y - SY(2), SR(30),
+                       emery ? 34 : 28);
+  }
+
+  // date bottom-left: month over day (toggleable)
+  if (s_cfg.show_date) {
+    draw_text_centered(ctx, MONTHS[s_time.tm_mon], small_font,
+                       dark ? p.ring : p.text, SX(24), SY(125), SX(46),
+                       emery ? 22 : 18);
+    char day_str[4];
+    snprintf(day_str, sizeof(day_str), "%d", s_time.tm_mday);
+    draw_text_centered(ctx, day_str, day_font, p.text,
+                       SX(24), SY(141), SX(46), emery ? 30 : 24);
+  }
 
   // weather bottom-right: Pebblescope-style condition icon over temperature.
-  // Hidden until the first reading arrives; last known persists after.
-  if (s_state.weather_valid) {
+  // Toggleable; hidden until the first reading arrives; last known persists.
+  if (s_cfg.show_weather && s_state.weather_valid) {
     GPoint wc = GPoint(SX(120), SY(121));
     draw_weather_icon(ctx, wc, (int)s_state.condition, dark, p, emery);
     char temp_str[8];
@@ -512,8 +621,67 @@ static int32_t tuple_to_int32(const Tuple *t) {
   return t->value->int32;
 }
 
+static void flick_revert_callback(void *context) {
+  (void)context;
+  s_flick_timer = NULL;
+  s_porthole_mode = PORTHOLE_MINUTES;
+  if (s_canvas) layer_mark_dirty(s_canvas);
+}
+
+static void tap_handler(AccelAxisType axis, int32_t direction) {
+  (void)axis;
+  (void)direction;
+  if (s_cfg.flick_mode == FLICK_OFF) return;
+
+  if (s_cfg.flick_mode == FLICK_BATTERY_ONLY) {
+    s_porthole_mode = (s_porthole_mode == PORTHOLE_MINUTES)
+                          ? PORTHOLE_BATTERY : PORTHOLE_MINUTES;
+  } else if (s_cfg.flick_mode == FLICK_STEPS_ONLY) {
+    s_porthole_mode = (s_porthole_mode == PORTHOLE_MINUTES)
+                          ? PORTHOLE_STEPS : PORTHOLE_MINUTES;
+  } else {
+    if (s_porthole_mode == PORTHOLE_MINUTES) {
+      s_porthole_mode = PORTHOLE_BATTERY;
+    } else if (s_porthole_mode == PORTHOLE_BATTERY) {
+      s_porthole_mode = PORTHOLE_STEPS;
+    } else {
+      s_porthole_mode = PORTHOLE_MINUTES;
+    }
+  }
+
+  if (s_flick_timer) {
+    app_timer_cancel(s_flick_timer);
+    s_flick_timer = NULL;
+  }
+  if (s_porthole_mode != PORTHOLE_MINUTES) {
+    BatteryChargeState b = battery_state_service_peek();
+    s_battery_pct = b.charge_percent;
+    s_is_charging = b.is_charging;
+    s_flick_timer = app_timer_register(FLICK_REVERT_MS,
+                                       flick_revert_callback, NULL);
+  }
+  if (s_canvas) layer_mark_dirty(s_canvas);
+}
+
+static void sync_accel_subscription(void) {
+  bool need_accel = (s_cfg.flick_mode != FLICK_OFF);
+  if (need_accel && !s_accel_sub) {
+    accel_tap_service_subscribe(tap_handler);
+    s_accel_sub = true;
+  } else if (!need_accel && s_accel_sub) {
+    accel_tap_service_unsubscribe();
+    s_accel_sub = false;
+    if (s_flick_timer) {
+      app_timer_cancel(s_flick_timer);
+      s_flick_timer = NULL;
+    }
+    s_porthole_mode = PORTHOLE_MINUTES;
+  }
+}
+
 static void inbox_received(DictionaryIterator *iterator, void *context) {
   bool changed = false;
+  bool cfg_changed = false;
   bool got_sr = false, got_ss = false;
   int32_t new_sr = s_state.sunrise_min;
   int32_t new_ss = s_state.sunset_min;
@@ -556,10 +724,25 @@ static void inbox_received(DictionaryIterator *iterator, void *context) {
       changed = true;
     }
   }
-  if (changed) {
-    save_state();
-    if (s_canvas) layer_mark_dirty(s_canvas);
+  if ((t = dict_find(iterator, MESSAGE_KEY_ShowDate))) {
+    s_cfg.show_date = (tuple_to_int32(t) != 0);
+    cfg_changed = true;
   }
+  if ((t = dict_find(iterator, MESSAGE_KEY_ShowWeather))) {
+    s_cfg.show_weather = (tuple_to_int32(t) != 0);
+    cfg_changed = true;
+  }
+  if ((t = dict_find(iterator, MESSAGE_KEY_FlickMode))) {
+    int32_t mode = tuple_to_int32(t);
+    if (mode >= FLICK_OFF && mode <= FLICK_STEPS_ONLY) {
+      s_cfg.flick_mode = mode;
+      sync_accel_subscription();
+      cfg_changed = true;
+    }
+  }
+  if (changed) save_state();
+  if (cfg_changed) save_cfg();
+  if ((changed || cfg_changed) && s_canvas) layer_mark_dirty(s_canvas);
 }
 
 static void inbox_dropped(AppMessageResult reason, void *context) {
@@ -607,6 +790,7 @@ static void init(void) {
   });
   window_stack_push(s_window, true);
   tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
+  sync_accel_subscription();
   app_message_register_inbox_received(inbox_received);
   app_message_register_inbox_dropped(inbox_dropped);
   app_message_register_outbox_failed(outbox_failed);
@@ -614,6 +798,14 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  if (s_flick_timer) {
+    app_timer_cancel(s_flick_timer);
+    s_flick_timer = NULL;
+  }
+  if (s_accel_sub) {
+    accel_tap_service_unsubscribe();
+    s_accel_sub = false;
+  }
   app_message_deregister_callbacks();
   tick_timer_service_unsubscribe();
   window_destroy(s_window);

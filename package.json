@@ -18,7 +18,10 @@
       "SUNRISE",
       "SUNSET",
       "REQUEST_WEATHER",
-      "ThemeMode"
+      "ThemeMode",
+      "ShowDate",
+      "ShowWeather",
+      "FlickMode"
     ],
     "resources": {
       "media": []

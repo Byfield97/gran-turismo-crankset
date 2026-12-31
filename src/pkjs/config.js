@@ -29,6 +29,40 @@ module.exports = [
     ]
   },
   {
+    "type": "section",
+    "items": [
+      {
+        "type": "heading",
+        "defaultValue": "Complications"
+      },
+      {
+        "type": "toggle",
+        "messageKey": "ShowDate",
+        "label": "Show date (bottom-left)",
+        "defaultValue": true
+      },
+      {
+        "type": "toggle",
+        "messageKey": "ShowWeather",
+        "label": "Show weather (bottom-right)",
+        "defaultValue": true
+      },
+      {
+        "type": "radiogroup",
+        "messageKey": "FlickMode",
+        "label": "Wrist-flick minute porthole",
+        "defaultValue": "1",
+        "serializeValueAs": "integer",
+        "options": [
+          { "label": "Battery & Steps", "value": "1" },
+          { "label": "Battery only", "value": "2" },
+          { "label": "Steps only", "value": "3" },
+          { "label": "Off (always minutes)", "value": "0" }
+        ]
+      }
+    ]
+  },
+  {
     "type": "submit",
     "defaultValue": "Save Settings"
   }
