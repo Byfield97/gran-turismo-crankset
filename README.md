@@ -2,6 +2,8 @@
 
 A mechanical bicycle crankset watchface for **Pebble Time** (`basalt`, 144×168) and **Pebble Time 2** (`emery`, 200×228), inspired by a 1979 Univega Gran Turismo.
 
+Install from the Pebble App Store: https://apps.rePebble.com/73c9d92620b94ba1b612de5c
+
 ## Screenshots
 
 | Pebble Time Dark (`basalt`) | Pebble Time Light (`basalt`) | Pebble Time 2 (`emery`) |
