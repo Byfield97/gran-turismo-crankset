@@ -8,6 +8,9 @@
 static Window *s_window;
 static Layer *s_canvas;
 static struct tm s_time;
+static GPoint s_crank_points[4];
+static GPathInfo s_crank_info = {.num_points = 4, .points = s_crank_points};
+static GPath *s_crank_path = NULL;
 
 static const char *MONTHS[] = {"JAN","FEB","MAR","APR","MAY","JUN",
                                "JUL","AUG","SEP","OCT","NOV","DEC"};
@@ -64,7 +67,10 @@ static void load_state(void) {
                     .condition = COND_UNKNOWN,
                     .sunrise_min = 6 * 60, .sunset_min = 19 * 60,
                     .weather_valid = false, .sun_valid = false};
-  persist_read_data(PERSIST_KEY, &s_state, sizeof(s_state));
+  if (persist_exists(PERSIST_KEY) &&
+      persist_get_size(PERSIST_KEY) == (int)sizeof(s_state)) {
+    persist_read_data(PERSIST_KEY, &s_state, sizeof(s_state));
+  }
   if (s_state.theme_mode < 0 || s_state.theme_mode > 2) s_state.theme_mode = 0;
   if (s_state.condition < COND_UNKNOWN || s_state.condition > COND_STORM) {
     s_state.condition = COND_UNKNOWN;
@@ -77,7 +83,8 @@ static void load_state(void) {
   }
   s_cfg = (ComplicationSettings){
     .show_date = true, .show_weather = true, .flick_mode = FLICK_BOTH};
-  if (persist_exists(PERSIST_SETTINGS_KEY)) {
+  if (persist_exists(PERSIST_SETTINGS_KEY) &&
+      persist_get_size(PERSIST_SETTINGS_KEY) == (int)sizeof(s_cfg)) {
     persist_read_data(PERSIST_SETTINGS_KEY, &s_cfg, sizeof(s_cfg));
   }
   if (s_cfg.flick_mode < FLICK_OFF || s_cfg.flick_mode > FLICK_STEPS_ONLY) {
@@ -373,6 +380,7 @@ static void draw_weather_icon(GContext *ctx, GPoint wc, int cond,
 
 static void canvas_update(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
+  if (bounds.size.w <= 0 || bounds.size.h <= 0) return;
   s_w = bounds.size.w;
   s_h = bounds.size.h;
   bool emery = s_w > 160;
@@ -528,17 +536,14 @@ static void canvas_update(Layer *layer, GContext *ctx) {
   int py = (sin_lookup(a) * SR(7)) / TRIG_MAX_RATIO;
   int tx = (cos_lookup(a) * SR(4)) / TRIG_MAX_RATIO;
   int ty = (sin_lookup(a) * SR(4)) / TRIG_MAX_RATIO;
-  GPoint crank_points[4] = {
-    GPoint(center.x - px, center.y - py),
-    GPoint(tip.x - tx, tip.y - ty),
-    GPoint(tip.x + tx, tip.y + ty),
-    GPoint(center.x + px, center.y + py),
-  };
-  GPathInfo crank_info = {.num_points = 4, .points = crank_points};
-  GPath *crank = gpath_create(&crank_info);
-  graphics_context_set_fill_color(ctx, p.crank);
-  gpath_draw_filled(ctx, crank);
-  gpath_destroy(crank);
+  s_crank_points[0] = GPoint(center.x - px, center.y - py);
+  s_crank_points[1] = GPoint(tip.x - tx, tip.y - ty);
+  s_crank_points[2] = GPoint(tip.x + tx, tip.y + ty);
+  s_crank_points[3] = GPoint(center.x + px, center.y + py);
+  if (s_crank_path) {
+    graphics_context_set_fill_color(ctx, p.crank);
+    gpath_draw_filled(ctx, s_crank_path);
+  }
 
   // pedal at crank tip, always level, with crisp cage bars
   GPoint pedal_c = polar(center, SR(46), minute_angle);
@@ -589,7 +594,8 @@ static void canvas_update(Layer *layer, GContext *ctx) {
 
   // date bottom-left: month over day (toggleable)
   if (s_cfg.show_date) {
-    draw_text_centered(ctx, MONTHS[s_time.tm_mon], small_font,
+    int mon = (s_time.tm_mon >= 0 && s_time.tm_mon < 12) ? s_time.tm_mon : 0;
+    draw_text_centered(ctx, MONTHS[mon], small_font,
                        dark ? p.ring : p.text, SX(24), SY(125), SX(46),
                        emery ? 22 : 18);
     char day_str[4];
@@ -786,24 +792,37 @@ static void request_weather(void) {
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   s_time = *tick_time;
   if (tick_time->tm_min % 30 == 0) request_weather();
-  layer_mark_dirty(s_canvas);
+  if (s_canvas) layer_mark_dirty(s_canvas);
 }
 
 static void window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
+  s_crank_path = gpath_create(&s_crank_info);
   s_canvas = layer_create(layer_get_bounds(root));
   layer_set_update_proc(s_canvas, canvas_update);
   layer_add_child(root, s_canvas);
 }
 
 static void window_unload(Window *window) {
-  layer_destroy(s_canvas);
+  if (s_crank_path) {
+    gpath_destroy(s_crank_path);
+    s_crank_path = NULL;
+  }
+  if (s_canvas) {
+    layer_destroy(s_canvas);
+    s_canvas = NULL;
+  }
 }
 
 static void init(void) {
   load_state();
   time_t now = time(NULL);
-  s_time = *localtime(&now);
+  struct tm *lt = localtime(&now);
+  if (lt) s_time = *lt;
+  app_message_register_inbox_received(inbox_received);
+  app_message_register_inbox_dropped(inbox_dropped);
+  app_message_register_outbox_failed(outbox_failed);
+  app_message_open(256, 64);
   s_window = window_create();
   window_set_window_handlers(s_window, (WindowHandlers){
     .load = window_load,
@@ -812,10 +831,6 @@ static void init(void) {
   window_stack_push(s_window, true);
   tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
   sync_accel_subscription();
-  app_message_register_inbox_received(inbox_received);
-  app_message_register_inbox_dropped(inbox_dropped);
-  app_message_register_outbox_failed(outbox_failed);
-  app_message_open(256, 256);
 }
 
 static void deinit(void) {
@@ -827,9 +842,11 @@ static void deinit(void) {
     accel_tap_service_unsubscribe();
     s_accel_sub = false;
   }
-  app_message_deregister_callbacks();
   tick_timer_service_unsubscribe();
-  window_destroy(s_window);
+  if (s_window) {
+    window_destroy(s_window);
+    s_window = NULL;
+  }
 }
 
 int main(void) {

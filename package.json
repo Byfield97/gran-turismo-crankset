@@ -1,8 +1,6 @@
 {
   "author": "Clay",
-  "dependencies": {
-    "@rebble/clay": "^1.1.0"
-  },
+  "dependencies": {},
   "keywords": [
     "pebble-app",
     "watchface",
@@ -40,13 +38,9 @@
       "configurable"
     ],
     "usesPermissions": [
-      {
-        "name": "Location",
-        "reason": "To show weather and sunrise/sunset from the Pebble app's weather plugin",
-        "required": false
-      }
+      "Location"
     ]
   },
   "private": true,
-  "version": "1.2.0"
+  "version": "1.2.1"
 }

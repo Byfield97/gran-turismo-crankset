@@ -2,11 +2,17 @@
 // Weather + sunrise/sunset from the Pebble app's built-in weather plugin,
 // with offline NOAA solar calculation from saved weather location coordinates
 // (or geolocation fallback) when the plugin does not emit sunrise/sunset.
-var Clay = require('@rebble/clay');
-var clayConfig = require('./config');
-var clay = new Clay(clayConfig);
+// Lightweight inline HTML configuration page (no external framework).
 
+var SETTINGS_KEY = 'gt_crankset_settings_v1';
 var SUN_CACHE_KEY = 'gt_crankset_sun_cache';
+
+var DEFAULTS = {
+  themeMode: 0,      // 0=Auto (sunrise/sunset), 1=Always light, 2=Always dark
+  showDate: true,
+  showWeather: true,
+  flickMode: 1       // 0=Off, 1=Battery & Steps, 2=Battery only, 3=Steps only
+};
 
 var latestWeather = null;   // { TEMPERATURE?, CONDITIONS? }
 var latestSun = null;       // { SUNRISE, SUNSET }
@@ -410,10 +416,145 @@ function subscribeToLocation() {
   }
 }
 
+function mergeSettings(overrides) {
+  var result = {};
+  var k;
+  for (k in DEFAULTS) {
+    if (Object.prototype.hasOwnProperty.call(DEFAULTS, k)) {
+      result[k] = DEFAULTS[k];
+    }
+  }
+  if (overrides && typeof overrides === 'object') {
+    for (k in overrides) {
+      if (Object.prototype.hasOwnProperty.call(overrides, k) &&
+          Object.prototype.hasOwnProperty.call(DEFAULTS, k) &&
+          overrides[k] !== undefined) {
+        result[k] = overrides[k];
+      }
+    }
+  }
+  return result;
+}
+
+function loadSettings() {
+  try {
+    var raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return mergeSettings(null);
+    return mergeSettings(JSON.parse(raw));
+  } catch (e) {
+    return mergeSettings(null);
+  }
+}
+
+function sendSettings(s) {
+  var themeMode = Number(s.themeMode);
+  if (isNaN(themeMode) || themeMode < 0 || themeMode > 2) themeMode = 0;
+  var flickMode = Number(s.flickMode);
+  if (isNaN(flickMode) || flickMode < 0 || flickMode > 3) flickMode = 1;
+  var payload = {
+    ThemeMode: themeMode,
+    ShowDate: s.showDate ? 1 : 0,
+    ShowWeather: s.showWeather ? 1 : 0,
+    FlickMode: flickMode
+  };
+  console.log('Sending settings to watch: ' + JSON.stringify(payload));
+  Pebble.sendAppMessage(payload,
+    function() { console.log('Settings sent to watch'); },
+    function(e) { console.log('Settings send failed: ' + JSON.stringify(e)); });
+}
+
+function buildConfigHtml(s) {
+  function chk(v) { return v ? 'checked' : ''; }
+  function sel(field, v) { return Number(field) === v ? 'selected' : ''; }
+  function rchk(v) { return Number(s.themeMode) === v ? 'checked' : ''; }
+  function swatch(bg, ring, accent) {
+    return '<span class="sw">' +
+      '<i style="background:' + bg + '"></i>' +
+      '<i style="background:' + ring + '"></i>' +
+      '<i style="background:' + accent + '"></i>' +
+      '</span>';
+  }
+
+  return '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>Gran Turismo Crankset Settings</title>' +
+    '<style>' +
+    'body{font-family:-apple-system,sans-serif;background:#005555;color:#111;margin:0;padding:18px;}' +
+    '.card{background:#ffffaa;border:2px solid #000;border-radius:14px;padding:18px;max-width:420px;margin:0 auto;}' +
+    'h1{margin:0 0 2px;font-size:20px;color:#000;}' +
+    'p.sub{margin:0 0 12px;font-size:12px;color:#005555;font-weight:600;}' +
+    'h2{margin:16px 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#005555;}' +
+    'label.row{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:#fff;border:1px solid #005555;border-radius:10px;margin-bottom:8px;cursor:pointer;font-size:14px;}' +
+    'label.trow{display:flex;align-items:center;justify-content:space-between;padding:9px 12px;background:#fff;border:1px solid #005555;border-radius:10px;margin-bottom:7px;cursor:pointer;font-size:14px;}' +
+    '.tinfo{display:flex;align-items:center;gap:10px;}' +
+    '.tname{display:flex;flex-direction:column;}' +
+    '.tsub{font-size:11px;color:#005555;}' +
+    '.sw{display:inline-flex;gap:3px;align-items:center;}' +
+    '.sw i{display:inline-block;width:13px;height:13px;border-radius:50%;border:1px solid rgba(0,0,0,.35);}' +
+    'select{width:100%;padding:10px;border:1px solid #005555;border-radius:10px;font-size:14px;background:#fff;color:#000;margin-bottom:6px;}' +
+    'p.note{margin:4px 0 0;font-size:12px;color:#005555;}' +
+    'button{width:100%;padding:12px;border:2px solid #000;border-radius:10px;background:#ff5500;color:#fff;font-size:16px;font-weight:700;margin-top:16px;cursor:pointer;}' +
+    '</style></head><body><div class="card">' +
+    '<h1>Gran Turismo Crankset</h1>' +
+    '<p class="sub">Univega 1979 &bull; Watchface Settings</p>' +
+    '<h2>Theme Mode</h2>' +
+    '<label class="trow"><span class="tinfo"><input type="radio" name="theme" value="0" ' + rchk(0) + '><span class="tname"><strong>Auto (sunrise / sunset)</strong><span class="tsub">Bright Teal by day, Night after dark</span></span></span>' + swatch('#00aaaa', '#000000', '#ff5500') + '</label>' +
+    '<label class="trow"><span class="tinfo"><input type="radio" name="theme" value="1" ' + rchk(1) + '><span class="tname"><strong>Always light (Bright Teal)</strong><span class="tsub">Teal dial &amp; black ink</span></span></span>' + swatch('#00aaaa', '#005555', '#ffffaa') + '</label>' +
+    '<label class="trow"><span class="tinfo"><input type="radio" name="theme" value="2" ' + rchk(2) + '><span class="tname"><strong>Always dark (Night)</strong><span class="tsub">Black dial &amp; teal ring</span></span></span>' + swatch('#000000', '#00aaaa', '#ffffaa') + '</label>' +
+    '<p class="note">Auto uses sunrise/sunset from the Pebble weather plugin, or local NOAA solar times if unavailable.</p>' +
+    '<h2>Complications</h2>' +
+    '<label class="row"><span>Show date (bottom-left)</span><input type="checkbox" id="showdate" ' + chk(s.showDate) + '></label>' +
+    '<label class="row"><span>Show weather (bottom-right)</span><input type="checkbox" id="showweather" ' + chk(s.showWeather) + '></label>' +
+    '<h2>Wrist-Flick Minute Porthole</h2>' +
+    '<select id="flick">' +
+    '<option value="1" ' + sel(s.flickMode, 1) + '>Battery &amp; Steps</option>' +
+    '<option value="2" ' + sel(s.flickMode, 2) + '>Battery only</option>' +
+    '<option value="3" ' + sel(s.flickMode, 3) + '>Steps only</option>' +
+    '<option value="0" ' + sel(s.flickMode, 0) + '>Off</option>' +
+    '</select>' +
+    '<p class="note">Flick your wrist to peek at battery or today\'s steps in the minute cog (auto-reverts after 3.5s).</p>' +
+    '<button id="save">Save Settings</button>' +
+    '</div><script>' +
+    'function getReturnTo(){' +
+    'var q=window.location.search.replace(/^\\?/,"").split("&");' +
+    'for(var i=0;i<q.length;i++){' +
+    'var p=q[i].split("=");' +
+    'if(decodeURIComponent(p[0]||"")==="return_to"){return decodeURIComponent(p.slice(1).join("="));}' +
+    '}' +
+    'return "pebblejs://close#";' +
+    '}' +
+    'document.getElementById("save").onclick=function(){' +
+    'var te=document.querySelector("input[name=theme]:checked");' +
+    'var cfg={' +
+    'themeMode:te?parseInt(te.value,10):0,' +
+    'showDate:document.getElementById("showdate").checked,' +
+    'showWeather:document.getElementById("showweather").checked,' +
+    'flickMode:parseInt(document.getElementById("flick").value,10)' +
+    '};' +
+    'document.location=getReturnTo()+encodeURIComponent(JSON.stringify(cfg));' +
+    '};</script></body></html>';
+}
+
 Pebble.addEventListener('ready', function() {
   console.log('PebbleKit JS ready');
   subscribeToWeather();
   subscribeToLocation();
+});
+
+Pebble.addEventListener('showConfiguration', function() {
+  var html = buildConfigHtml(loadSettings());
+  Pebble.openURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+});
+
+Pebble.addEventListener('webviewclosed', function(e) {
+  if (!e || !e.response) return;
+  try {
+    var cfg = mergeSettings(JSON.parse(decodeURIComponent(e.response)));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(cfg));
+    sendSettings(cfg);
+  } catch (err) {
+    console.log('Config parse error: ' + err);
+  }
 });
 
 Pebble.addEventListener('appmessage', function(e) {
